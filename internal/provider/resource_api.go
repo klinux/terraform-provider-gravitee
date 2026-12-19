@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -76,9 +77,50 @@ func (deployPendente) PlanModifyBool(ctx context.Context, req planmodifier.BoolR
 		resp.PlanValue = types.BoolUnknown()
 		return
 	}
+	// Update que reescreve a definicao ou muda o deploy: quem decide o valor e
+	// o apply. Copiar o state aqui prometia `true` para uma API sincronizada
+	// que o apply ia escrever com deploy = false -- e o core recusava o
+	// resultado ("synchronized: was cty.True, but now cty.False"), deixando o
+	// apply como falho mesmo com a escrita feita.
+	vaiMudar, diags := updateMudaSincronizacao(ctx, req, deploy)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if vaiMudar {
+		resp.PlanValue = types.BoolUnknown()
+		return
+	}
 	// Caso contrario preserva o que esta no state. Sem isto o atributo ficaria
 	// "known after apply" em todo plan, o que e ruido e esconde o caso real.
 	resp.PlanValue = req.StateValue
+}
+
+// updateMudaSincronizacao diz se o Update vai escrever a definicao ou trocar o
+// deploy, os dois casos em que o `synchronized` depois do apply nao e o do
+// state. A definicao e comparada pelo JSON, como faz o definicaoSemantica: a
+// ordem em que o framework roda os modifiers dos atributos nao e garantida,
+// entao o plano desta definicao pode ainda nao ter sido reduzido ao state.
+func updateMudaSincronizacao(ctx context.Context, req planmodifier.BoolRequest, deployPlano types.Bool) (bool, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	var defPlano, defState jsontypes.Normalized
+	var deployState types.Bool
+	diags.Append(req.Plan.GetAttribute(ctx, path.Root("definition"), &defPlano)...)
+	diags.Append(req.State.GetAttribute(ctx, path.Root("definition"), &defState)...)
+	diags.Append(req.State.GetAttribute(ctx, path.Root("deploy"), &deployState)...)
+	if diags.HasError() {
+		return false, diags
+	}
+	if !deployState.Equal(deployPlano) {
+		return true, diags
+	}
+	if defPlano.IsUnknown() {
+		return true, diags
+	}
+	if defPlano.IsNull() || defState.IsNull() {
+		return !defPlano.Equal(defState), diags
+	}
+	return !mesmoJSONTexto(defPlano.ValueString(), defState.ValueString()), diags
 }
 
 func (r *apiResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
