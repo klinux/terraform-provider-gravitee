@@ -13,16 +13,23 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
-// Esquema minimo com os dois atributos que o modifier le. O tipo precisa bater
+// Esquema minimo com os atributos que o modifier le. O tipo precisa bater
 // com o que o framework monta, senao GetAttribute falha.
 func esquemaSync() tftypes.Object {
 	return tftypes.Object{AttributeTypes: map[string]tftypes.Type{
+		"definition":   tftypes.String,
 		"deploy":       tftypes.Bool,
 		"synchronized": tftypes.Bool,
 	}}
 }
 
+const defBase = `{"name":"x","gravitee":"2.0.0"}`
+
 func valorSync(deploy, sync *bool) tftypes.Value {
+	return valorSyncDef(defBase, deploy, sync)
+}
+
+func valorSyncDef(def string, deploy, sync *bool) tftypes.Value {
 	v := func(b *bool) tftypes.Value {
 		if b == nil {
 			return tftypes.NewValue(tftypes.Bool, nil)
@@ -30,6 +37,7 @@ func valorSync(deploy, sync *bool) tftypes.Value {
 		return tftypes.NewValue(tftypes.Bool, *b)
 	}
 	return tftypes.NewValue(esquemaSync(), map[string]tftypes.Value{
+		"definition":   tftypes.NewValue(tftypes.String, def),
 		"deploy":       v(deploy),
 		"synchronized": v(sync),
 	})
@@ -120,3 +128,43 @@ func schemaDeTeste() schema.Schema {
 }
 
 var _ = attr.Value(types.BoolNull())
+
+// API sincronizada e Update que escreve com deploy = false: o apply deixa o
+// gateway para tras e o core recusava o resultado ("synchronized: was
+// cty.True, but now cty.False"). O plano tem de deixar o valor para o apply.
+func TestDeployPendenteQuandoUpdateEscreve(t *testing.T) {
+	sim, nao := true, false
+	casos := []struct {
+		nome                  string
+		defState, defPlano    string
+		deployState, deployPl bool
+		querUnknown           bool
+	}{
+		{"definicao muda com deploy desligado", defBase, `{"name":"y","gravitee":"2.0.0"}`, false, false, true},
+		{"definicao muda e deploy passa de ligado a desligado", defBase, `{"name":"y","gravitee":"2.0.0"}`, true, false, true},
+		{"so o deploy muda", defBase, defBase, true, false, true},
+		{"nada muda: preserva o state", defBase, defBase, true, true, false},
+		{"mesma definicao com outra formatacao: preserva", defBase, `{ "gravitee": "2.0.0", "name": "x" }`, true, true, false},
+	}
+	for _, c := range casos {
+		t.Run(c.nome, func(t *testing.T) {
+			req := planmodifier.BoolRequest{
+				State:      tfsdk.State{Raw: valorSyncDef(c.defState, &c.deployState, &sim), Schema: schemaDeTeste()},
+				Plan:       tfsdk.Plan{Raw: valorSyncDef(c.defPlano, &c.deployPl, &sim), Schema: schemaDeTeste()},
+				StateValue: types.BoolValue(true),
+			}
+			resp := &planmodifier.BoolResponse{PlanValue: req.StateValue}
+			deployPendente{}.PlanModifyBool(context.Background(), req, resp)
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("diagnostico inesperado: %v", resp.Diagnostics)
+			}
+			if resp.PlanValue.IsUnknown() != c.querUnknown {
+				t.Fatalf("desconhecido=%v, esperava %v", resp.PlanValue.IsUnknown(), c.querUnknown)
+			}
+			if !c.querUnknown && !resp.PlanValue.ValueBool() {
+				t.Fatalf("esperava preservar true do state, veio %v", resp.PlanValue)
+			}
+		})
+	}
+	_ = nao
+}

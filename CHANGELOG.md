@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.3
+
+An apply that rewrites an API, or flips `deploy`, no longer fails on
+`synchronized`.
+
+`synchronized` copied its value from state whenever the API had no deploy
+pending. That is a promise about the result of the apply, and an update that
+writes with `deploy = false` breaks it:
+
+    Error: Provider produced inconsistent result after apply
+    .synchronized: was cty.True, but now cty.False
+
+The API was one the gateway already served (`synchronized = true`), rewritten
+with `deploy = false`: the definition is written, nothing is deployed, and the
+gateway is now behind. The write had happened and the state
+recorded it, but the job was red.
+
+Now the plan leaves `synchronized` unknown whenever the update writes a new
+definition (compared as JSON, like `definition` itself) or changes `deploy`.
+Plans with no change still keep the value from state, so there is no noise.
+
 ## 0.3.2
 
 An apply that adds a plan to an existing API no longer fails the run.
