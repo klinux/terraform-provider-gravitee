@@ -724,6 +724,12 @@ func (r *apiResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 	vindoDoState := m.Definition.ValueString()
 	novoNoState := false
 	desejado := client.APIRaw{}
+	// Um import de API ainda em 1.0.0 grava o snapshot v1 no state; se o update
+	// que a converte para 2.0.0 falha, o state fica com a v1 e todo plan
+	// seguinte morreria aqui. Tratar como import: o servidor e a referencia.
+	if definicaoV1(vindoDoState) {
+		vindoDoState = ""
+	}
 	if vindoDoState != "" {
 		d, err := parseDefinicao(vindoDoState)
 		if err != nil {
@@ -948,4 +954,19 @@ func (r *apiResource) ImportState(ctx context.Context, req resource.ImportStateR
 	// padrao, o primeiro plan depois do import mostraria diff nelas
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("deploy"), true)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("allow_plan_deletion"), false)...)
+}
+
+// definicaoV1 diz se a definicao guardada no state e uma 1.0.0 (paths): so
+// acontece quando o import gravou o snapshot e o update seguinte falhou.
+func definicaoV1(s string) bool {
+	if s == "" {
+		return false
+	}
+	var def struct {
+		Gravitee string `json:"gravitee"`
+	}
+	if err := json.Unmarshal([]byte(s), &def); err != nil {
+		return false
+	}
+	return def.Gravitee == "1.0.0"
 }
